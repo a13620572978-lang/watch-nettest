@@ -166,7 +166,7 @@ final class Capture: NSObject, URLSessionTaskDelegate {
             m.isCellular = t.isCellular ? "true" : "false"
             m.isProxyConnection = t.isProxyConnection ? "true" : "false"
             m.networkProtocolName = t.networkProtocolName ?? "不可用"
-            if t.connectionStartDate != nil, t.secureConnectionStartDate != nil, t.secureConnectionEndDate != nil {
+            if t.connectStartDate != nil, t.secureConnectionStartDate != nil, t.secureConnectionEndDate != nil {
                 let ms = t.secureConnectionEndDate!.timeIntervalSince(t.secureConnectionStartDate!) * 1000
                 m.tlsMs = ms >= 0 ? String(format: "%.0f ms", ms) : "不可用"
             }
