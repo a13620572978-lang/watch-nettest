@@ -17,8 +17,8 @@ mkdir -p dist
 echo "== watchOS =="
 xcodebuild -project WatchNetTest.xcodeproj \
   -target WatchNetTest -configuration Release -sdk watchos \
-  -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-WATCH_APP="$(find build/Build/Products -maxdepth 2 -name 'WatchNetTest.app' -type d | head -1)"
+  SYMROOT=build CODE_SIGNING_ALLOWED=NO build
+WATCH_APP="$(find build -maxdepth 2 -name 'WatchNetTest.app' -type d | head -1)"
 echo "watch app: $WATCH_APP"
 cp -R "$WATCH_APP" dist/
 (cd dist && zip -qry WatchNetTest.zip WatchNetTest.app)
@@ -26,8 +26,8 @@ cp -R "$WATCH_APP" dist/
 echo "== iOS =="
 xcodebuild -project WatchNetTest.xcodeproj \
   -target WatchNetTestIOS -configuration Release -sdk iphoneos \
-  -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-IOS_APP="$(find build/Build/Products -maxdepth 2 -name 'WatchNetTestIOS.app' -type d | head -1)"
+  SYMROOT=build CODE_SIGNING_ALLOWED=NO build
+IOS_APP="$(find build -maxdepth 2 -name 'WatchNetTestIOS.app' -type d | head -1)"
 echo "ios app: $IOS_APP"
 mkdir -p dist/Payload
 cp -R "$IOS_APP" dist/Payload/
