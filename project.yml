@@ -17,6 +17,9 @@ targets:
     platform: watchOS
     sources:
       - path: WatchNetTest
+        excludes:
+          - "Info.plist"
+          - "Info-ios.plist"
     info:
       path: WatchNetTest/Info.plist
       properties:
@@ -38,6 +41,9 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: WatchNetTest
+        excludes:
+          - "Info.plist"
+          - "Info-ios.plist"
     info:
       path: WatchNetTestIOS/Info.plist
       properties:
