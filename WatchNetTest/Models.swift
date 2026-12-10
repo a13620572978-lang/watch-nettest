@@ -59,7 +59,7 @@ struct TestResult: Codable, Identifiable {
     let targetTitle: String
     let urlString: String
     let startedAt: Date
-    let finishedAt: Date
+    var finishedAt: Date
 
     var statusCode: Int?
     var httpVersion: String?
