@@ -1,0 +1,32 @@
+name: WatchNetTest
+options:
+  bundleIdPrefix: com.nany
+  deploymentTarget:
+    watchOS: "9.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGN_IDENTITY: ""
+targets:
+  WatchNetTest:
+    type: application
+    platform: watchOS
+    sources:
+      - path: WatchNetTest
+    info:
+      path: WatchNetTest/Info.plist
+      properties:
+        WKApplication: true
+        WKWatchOnly: true
+        CFBundleDisplayName: WatchNetTest
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nany.watchnettest
+        PRODUCT_NAME: WatchNetTest
+        TARGETED_DEVICE_FAMILY: "4"
+        SDKROOT: watchos
