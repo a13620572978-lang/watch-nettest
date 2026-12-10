@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.nany
   deploymentTarget:
     watchOS: "9.0"
+    iOS: "17.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -30,3 +31,25 @@ targets:
         PRODUCT_NAME: WatchNetTest
         TARGETED_DEVICE_FAMILY: "4"
         SDKROOT: watchos
+
+  WatchNetTestIOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: WatchNetTest
+    info:
+      path: WatchNetTestIOS/Info.plist
+      properties:
+        CFBundleDisplayName: WatchNetTest
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nany.watchnettest
+        PRODUCT_NAME: WatchNetTestIOS
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SDKROOT: iphoneos

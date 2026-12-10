@@ -1,34 +1,37 @@
 #!/usr/bin/env bash
-# 构建 watchOS 独立 App（无签名）
+# Builds both deliverables without signing:
+#   dist/WatchNetTest.zip        - watchOS WatchNetTest.app (unsigned)
+#   dist/WatchNetTest-unsigned.ipa - iOS WatchNetTestIOS.app (unsigned, sideloadable)
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-cd "$ROOT"
+cd "$(dirname "$0")"
 
 if ! command -v xcodegen >/dev/null 2>&1; then
-  brew install xcodegen >/dev/null 2>&1 || true
-fi
-
-xcodegen generate
-
-rm -rf build
-xcodebuild \
-  -project WatchNetTest.xcodeproj \
-  -scheme WatchNetTest \
-  -destination 'generic/platform=watchOS' \
-  -configuration Release \
-  -derivedDataPath build \
-  CODE_SIGNING_ALLOWED=NO \
-  CODE_SIGNING_REQUIRED=NO \
-  CODE_SIGN_IDENTITY="" \
-  build | tee build.log
-
-APP="$(find build -name 'WatchNetTest.app' -maxdepth 8 -type d | head -1)"
-if [ -z "$APP" ]; then
-  echo "ERROR: WatchNetTest.app not found"
+  echo "xcodegen not found" >&2
   exit 1
 fi
 
+xcodegen generate
+rm -rf dist build
 mkdir -p dist
-rm -f dist/WatchNetTest.zip
-ditto -c -k --sequesterRsrc --keepParent "$APP" dist/WatchNetTest.zip
-ls -l dist/WatchNetTest.zip
+
+echo "== watchOS =="
+xcodebuild -project WatchNetTest.xcodeproj \
+  -target WatchNetTest -configuration Release -sdk watchos \
+  -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+WATCH_APP="$(find build/Build/Products -maxdepth 2 -name 'WatchNetTest.app' -type d | head -1)"
+echo "watch app: $WATCH_APP"
+cp -R "$WATCH_APP" dist/
+(cd dist && zip -qry WatchNetTest.zip WatchNetTest.app)
+
+echo "== iOS =="
+xcodebuild -project WatchNetTest.xcodeproj \
+  -target WatchNetTestIOS -configuration Release -sdk iphoneos \
+  -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+IOS_APP="$(find build/Build/Products -maxdepth 2 -name 'WatchNetTestIOS.app' -type d | head -1)"
+echo "ios app: $IOS_APP"
+mkdir -p dist/Payload
+cp -R "$IOS_APP" dist/Payload/
+(cd dist && zip -qry WatchNetTest-unsigned.ipa Payload)
+rm -rf dist/Payload
+
+ls -la dist
