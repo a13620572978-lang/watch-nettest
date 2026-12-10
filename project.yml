@@ -24,7 +24,7 @@ targets:
       path: WatchNetTest/Info.plist
       properties:
         WKApplication: true
-        WKWatchOnly: true
+        WKCompanionAppBundleIdentifier: com.nany.watchnettest
         CFBundleDisplayName: WatchNetTest
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -44,11 +44,16 @@ targets:
         excludes:
           - "Info.plist"
           - "Info-ios.plist"
+    dependencies:
+      - target: WatchNetTest
+        embed: true
+        codeSign: false
     info:
       path: WatchNetTestIOS/Info.plist
       properties:
         CFBundleDisplayName: WatchNetTest
         UILaunchScreen: {}
+        WKCompanionAppBundleIdentifier: com.nany.watchnettest
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
