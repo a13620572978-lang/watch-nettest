@@ -16,6 +16,7 @@ xcodebuild \
   -scheme WatchNetTest \
   -destination 'generic/platform=watchOS' \
   -configuration Release \
+  -derivedDataPath build \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
