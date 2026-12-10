@@ -24,6 +24,8 @@ targets:
       path: WatchNetTest/Info.plist
       properties:
         WKApplication: true
+        CFBundleSupportedPlatforms:
+          - WatchOS
         WKCompanionAppBundleIdentifier: com.nany.watchnettest
         CFBundleDisplayName: WatchNetTest
     settings:
