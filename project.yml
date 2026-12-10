@@ -26,11 +26,9 @@ targets:
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.nany.watchnettest
         CFBundleDisplayName: WatchNetTest
-        UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.nany.watchnettest
+        PRODUCT_BUNDLE_IDENTIFIER: com.nany.watchnettest.watchkitapp
         PRODUCT_NAME: WatchNetTest
         TARGETED_DEVICE_FAMILY: "4"
         SDKROOT: watchos
@@ -53,7 +51,7 @@ targets:
       properties:
         CFBundleDisplayName: WatchNetTest
         UILaunchScreen: {}
-        WKCompanionAppBundleIdentifier: com.nany.watchnettest
+        WKCompanionAppBundleIdentifier: com.nany.watchnettest.watchkitapp
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
