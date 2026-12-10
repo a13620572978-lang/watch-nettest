@@ -1,302 +1,176 @@
 import Foundation
-import Combine
 
-// 单次请求的 delegate：收集 metrics 与错误
-private final class RequestMeter: NSObject, URLSessionTaskDelegate {
-    var metrics: URLSessionTaskMetrics?
-    var data: Data?
-    var response: URLResponse?
-    var error: Error?
-
-    func urlSession(_ session: URLSession,
-                    task: URLSessionTask,
-                    didFinishCollecting metrics: URLSessionTaskMetrics) {
-        self.metrics = metrics
-    }
+/// One test target: a fixed URL plus how to judge success.
+struct Target {
+    let id: String
+    let label: String
+    let url: URL
+    let expect: (Int, String) -> Verdict
 }
 
 @MainActor
 final class TestRunner: ObservableObject {
+    @Published private(set) var latest: [TestResult] = []
+    @Published private(set) var rounds: [Round] = Store.load()
+    @Published private(set) var running = false
+    @Published private(set) var runningTarget = ""
 
-    @Published var latest: [String: TestResult] = [:]
-    @Published var runningTargetID: String?
-    @Published var isRunning = false
-    @Published var continuous = false
-    @Published var rounds: [[TestResult]] = []
-    @Published var roundIndex = 0
-    @Published var lastError: String?
+    let targets: [Target] = [
+        Target(
+            id: "trace",
+            label: "CF trace",
+            url: URL(string: "https://wq.watchqq-nany.asia/cdn-cgi/trace")!
+        ) { code, body in
+            guard code == 200 else { return .abnormal }
+            return body.contains("colo=") ? .pass : .abnormal
+        },
+        Target(
+            id: "healthz",
+            label: "Bridge healthz",
+            url: URL(string: "https://wq.watchqq-nany.asia/healthz")!
+        ) { code, body in
+            guard code == 200 else { return .abnormal }
+            return body.contains("\"service\":\"watchqq\"") ? .pass : .abnormal
+        },
+    ]
 
-    private var runningTask: Task<Void, Never>?
-    private let historyCap = 100
-
-    // MARK: - Public API
-
-    func runAll() {
-        guard !isRunning else { return }
-        isRunning = true
-        lastError = nil
-        runningTask = Task { [weak self] in
-            guard let self else { return }
-            var round: [TestResult] = []
-            for target in TestTarget.all {
-                let r = await self.runOne(target)
-                round.append(r)
-                self.latest[target.id] = r
-            }
-            self.finishRound(round)
-            self.isRunning = false
-            self.runningTargetID = nil
-        }
+    init() {
+        latest = Store.load().last?.results ?? targets.map { notRun($0) }
     }
 
-    func runSingle(_ target: TestTarget) {
-        guard !isRunning else { return }
-        isRunning = true
-        runningTargetID = target.id
-        runningTask = Task { [weak self] in
-            guard let self else { return }
-            let r = await self.runOne(target)
-            self.latest[target.id] = r
-            // 单测也记一轮（只含该条）
-            self.finishRound([r])
-            self.isRunning = false
-            self.runningTargetID = nil
-        }
+    func notRun(_ target: Target) -> TestResult {
+        var r = TestResult()
+        r.target = target.id
+        r.label = target.label
+        r.request = URLParts.of(target.url)
+        r.verdict = .notRun
+        return r
     }
 
-    func startContinuous(interval: TimeInterval = 60) {
-        guard !isRunning else { return }
-        continuous = true
-        isRunning = true
-        runningTask = Task { [weak self] in
-            guard let self else { return }
-            while self.continuous {
-                var round: [TestResult] = []
-                for target in TestTarget.all {
-                    if !self.continuous { break }
-                    let r = await self.runOne(target)
-                    round.append(r)
-                    self.latest[target.id] = r
-                }
-                if !round.isEmpty { self.finishRound(round) }
-                if !self.continuous { break }
-                let end = Date().addingTimeInterval(interval)
-                while self.continuous && Date() < end {
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                }
-            }
-            self.isRunning = false
-            self.runningTargetID = nil
+    func runAll() async {
+        guard !running else { return }
+        running = true
+        defer { running = false }
+        var results: [TestResult] = []
+        for target in targets {
+            runningTarget = target.label
+            let result = await runOne(target)
+            results.append(result)
+            latest = results + targets.dropFirst(results.count).map { notRun($0) }
         }
+        let round = Round(ts: Date(), results: results, runMode: "顺序")
+        rounds.append(round)
+        if rounds.count > Store.maxRounds {
+            rounds = Array(rounds.suffix(Store.maxRounds))
+        }
+        Store.save(rounds)
+        latest = results
+        runningTarget = ""
     }
 
-    func stop() {
-        continuous = false
-        runningTask?.cancel()
-        runningTask = nil
-        isRunning = false
-        runningTargetID = nil
-    }
+    private func runOne(_ target: Target) async -> TestResult {
+        var result = notRun(target)
+        result.requestId = UUID().uuidString
+        result.ts = Date()
 
-    func clearHistory() {
-        rounds.removeAll()
-        latest.removeAll()
-        roundIndex = 0
-        HistoryStore.shared.clear()
-    }
+        let config = URLSessionConfiguration.ephemeral
+        config.allowsCellularAccess = true
+        config.allowsExpensiveNetworkAccess = true
+        config.allowsConstrainedNetworkAccess = true
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 25
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
 
-    func loadHistory() {
-        let flat = HistoryStore.shared.load()
-        // 按 target 聚合回轮次：我们保存的是每轮拼接，简单按 7 条一组还原
-        let size = max(1, TestTarget.all.count)
-        var restored: [[TestResult]] = []
-        var chunk: [TestResult] = []
-        for r in flat {
-            chunk.append(r)
-            if chunk.count == size { restored.append(chunk); chunk = [] }
+        var request = URLRequest(url: target.url)
+        request.httpMethod = "GET"
+        request.setValue(result.requestId, forHTTPHeaderField: "X-Request-ID")
+        request.timeoutInterval = 15
+
+        let capture = Capture()
+        let session = URLSession(configuration: config, delegate: capture, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        let start = Date()
+        do {
+            let (data, response) = try await session.data(for: request)
+            let elapsed = Date().timeIntervalSince(start)
+            result.durationMs = Int(elapsed * 1000)
+            result.httpStatus = (response as? HTTPURLResponse)?.statusCode
+            result.finalRequest = URLParts.of(response.url)
+            result.redirects = capture.redirects
+            result.bodyPreview = sanitize(data: data, target: target)
+
+            let header = response as? HTTPURLResponse
+            result.server = header?.value(forHTTPHeaderField: "Server") ?? "不可用"
+            result.cfRay = header?.value(forHTTPHeaderField: "CF-Ray") ?? "不可用"
+            result.via = header?.value(forHTTPHeaderField: "Via") ?? "不可用"
+            result.contentType = header?.value(forHTTPHeaderField: "Content-Type") ?? "不可用"
+            result.colo = Self.colo(in: result.bodyPreview)
+            result.metrics = capture.metrics
+            result.verdict = target.expect(result.httpStatus ?? 0, result.bodyPreview)
+            if result.verdict == .pass { result.note = "内容符合预期" }
+            else if result.verdict == .abnormal { result.note = "已收到 HTTP 响应但内容异常" }
+        } catch {
+            let elapsed = Date().timeIntervalSince(start)
+            result.durationMs = Int(elapsed * 1000)
+            result.verdict = .fail
+            let ns = error as NSError
+            result.errorDomain = ns.domain
+            result.errorCode = String(ns.code)
+            result.underlying = (ns.userInfo[NSUnderlyingErrorKey] as? NSError).map { "\($0.domain) \($0.code)" } ?? "不可用"
+            result.redirects = capture.redirects
+            result.metrics = capture.metrics
+            result.note = ns.localizedDescription
         }
-        if !chunk.isEmpty { restored.append(chunk) }
-        rounds = restored
-        roundIndex = restored.count
-        if let last = restored.last {
-            for r in last { latest[r.targetID] = r }
-        }
-    }
-
-    // MARK: - Private
-
-    private func finishRound(_ results: [TestResult]) {
-        guard !results.isEmpty else { return }
-        rounds.append(results)
-        if rounds.count > historyCap { rounds.removeFirst(rounds.count - historyCap) }
-        roundIndex += 1
-        let flat = rounds.flatMap { $0 }
-        HistoryStore.shared.save(flat)
-    }
-
-    private func runOne(_ target: TestTarget) async -> TestResult {
-        let started = Date()
-        var result = TestResult(
-            targetID: target.id,
-            targetTitle: target.title,
-            urlString: target.urlString,
-            startedAt: started,
-            finishedAt: started
-        )
-
-        guard var url = target.url else {
-            result.color = .red
-            result.notes.append("URL 无效")
-            result.finishedAt = Date()
-            return result
-        }
-
-        // /ping 测试凭证：本地配置，不硬编码
-        if target.kind == .ping {
-            let token = UserDefaults.standard.string(forKey: "pingToken") ?? ""
-            if token.isEmpty {
-                result.color = .yellow
-                result.notes.append("未配置 /ping 测试凭证（设置里填 token）")
-                result.finishedAt = Date()
-                return result
-            }
-            var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            var qs = comps?.queryItems ?? []
-            qs.append(URLQueryItem(name: "k", value: token))
-            comps?.queryItems = qs
-            if let u = comps?.url { url = u }
-        }
-
-        // 每个目标独立 ephemeral 会话
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.allowsCellularAccess = true
-        cfg.allowsExpensiveNetworkAccess = true
-        cfg.allowsConstrainedNetworkAccess = true
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 25
-        cfg.urlCache = nil
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-
-        let meter = RequestMeter()
-        let session = URLSession(configuration: cfg, delegate: meter, delegateQueue: nil)
-
-        var req = URLRequest(url: url)
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.timeoutInterval = 15
-        req.setValue("WatchNetTest/1.0", forHTTPHeaderField: "User-Agent")
-
-        let (data, response, error) = await withCheckedContinuation { (cont: CheckedContinuation<(Data?, URLResponse?, Error?), Never>) in
-            let task = session.dataTask(with: req) { d, r, e in
-                // 给 didFinishCollecting 一点时间
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    cont.resume(returning: (d, r, e))
-                }
-            }
-            task.resume()
-        }
-        session.finishTasksAndInvalidate()
-
-        result.finishedAt = Date()
-
-        if let metrics = meter.metrics {
-            result.metrics = Self.snapshot(from: metrics)
-        }
-
-        if let error {
-            result.color = .red
-            result.errorDomain = (error as NSError).domain
-            result.errorCode = (error as NSError).code
-            if let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError {
-                result.underlyingError = "\(underlying.domain)(\(underlying.code)): \(underlying.localizedDescription)"
-            }
-            result.notes.append(error.localizedDescription)
-        }
-
-        if let http = response as? HTTPURLResponse {
-            result.statusCode = http.statusCode
-            result.httpVersion = "HTTP \(http.statusCode)"
-            result.server = http.value(forHTTPHeaderField: "Server")
-            result.cfRay = http.value(forHTTPHeaderField: "CF-Ray")
-            result.contentType = http.value(forHTTPHeaderField: "Content-Type")
-        }
-
-        if let data, !data.isEmpty {
-            let text = String(data: data.prefix(1024), encoding: .utf8) ?? ""
-            // 脱敏：不记录完整公网 IP、不记录测试凭证
-            let token = UserDefaults.standard.string(forKey: "pingToken") ?? ""
-            var masked = text
-            if !token.isEmpty { masked = masked.replacingOccurrences(of: token, with: "***") }
-            if target.kind == .trace {
-                let t = parseCloudflareTrace(text)
-                result.traceColo = t.colo
-                result.traceHTTP = t.http
-                result.traceTLS = t.tls
-                result.traceWarp = t.warp
-                // trace 只保留 colo/http/tls/warp，不存 ip
-                masked = "colo=\(t.colo ?? "N/A") http=\(t.http ?? "N/A") tls=\(t.tls ?? "N/A") warp=\(t.warp ?? "N/A")"
-            }
-            let bytes = Data(masked.utf8).prefix(512)
-            result.bodyPrefix = String(data: bytes, encoding: .utf8)
-        }
-
-        // 判定颜色（仅在未因错误变红时）
-        if result.color != .red {
-            result.color = Self.judge(target: target, result: result, data: data)
-        }
-
         return result
     }
 
-    // MARK: - Metrics mapping
-
-    private static func snapshot(from m: URLSessionTaskMetrics) -> MetricsSnapshot {
-        var s = MetricsSnapshot()
-        s.totalMs = m.taskInterval.duration * 1000.0
-        guard let t = m.transactionMetrics.last else { return s }
-        s.protocolName = t.networkProtocolName
-        s.proxy = t.isProxyConnection
-        s.reused = t.isReusedConnection
-        // 以下 API 在 watchOS 上不保证存在：缺失时保持 nil（显示 N/A）
-        if let a = t.domainLookupStartDate, let b = t.domainLookupEndDate {
-            s.dnsMs = b.timeIntervalSince(a) * 1000.0
+    private func sanitize(data: Data, target: Target) -> String {
+        var text = String(data: data.prefix(1024), encoding: .utf8) ?? ""
+        if target.id == "trace" {
+            // Do not keep the public IP.
+            text = text
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.hasPrefix("ip=") }
+                .joined(separator: "\n")
         }
-        if let a = t.connectStartDate, let b = t.connectEndDate {
-            s.tcpMs = b.timeIntervalSince(a) * 1000.0
-        }
-        if let a = t.secureConnectionStartDate, let b = t.secureConnectionEndDate {
-            s.tlsMs = b.timeIntervalSince(a) * 1000.0
-        }
-        if let a = t.requestStartDate, let b = t.responseStartDate {
-            s.ttfbMs = b.timeIntervalSince(a) * 1000.0
-        }
-        return s
+        return String(text.prefix(512))
     }
 
-    // MARK: - Content judgement
-
-    private static func judge(target: TestTarget, result: TestResult, data: Data?) -> ResultColor {
-        guard let code = result.statusCode else { return .red }
-        guard (200..<300).contains(code) else { return .yellow }
-
-        switch target.kind {
-        case .basic:
-            return .green
-        case .trace:
-            return (result.traceColo?.isEmpty == false) ? .green : .yellow
-        case .healthz:
-            guard let data,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  (obj["ok"] as? Bool) == true,
-                  (obj["service"] as? String) == "watchqq"
-            else { return .yellow }
-            return .green
-        case .ping:
-            guard let data,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return .yellow }
-            if (obj["ok"] as? Bool) == true { return .green }
-            if let status = obj["status"] as? String, status.lowercased() == "ok" { return .green }
-            return .yellow
+    private static func colo(in body: String) -> String {
+        for line in body.split(separator: "\n") where line.hasPrefix("colo=") {
+            return String(line.dropFirst(5))
         }
+        return "不可用"
+    }
+}
+
+/// Captures redirects and task metrics for one request.
+final class Capture: NSObject, URLSessionTaskDelegate {
+    var redirects: [String] = []
+    var metrics = NetMetrics()
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        let from = URLParts.of(response.url)
+        let to = URLParts.of(request.url)
+        let record = "\(response.statusCode) \(from.display) → \(to.display)"
+        if !redirects.contains(record) { redirects.append(record) }
+        if redirects.count > 8 { redirects = Array(redirects.suffix(8)) }
+        completionHandler(request)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        var m = NetMetrics()
+        if let t = metrics.transactionMetrics.last {
+            m.isCellular = t.isCellular ? "true" : "false"
+            m.isProxyConnection = t.isProxyConnection ? "true" : "false"
+            m.networkProtocolName = t.networkProtocolName ?? "不可用"
+            if t.connectionStartDate != nil, t.secureConnectionStartDate != nil, t.secureConnectionEndDate != nil {
+                let ms = t.secureConnectionEndDate!.timeIntervalSince(t.secureConnectionStartDate!) * 1000
+                m.tlsMs = ms >= 0 ? String(format: "%.0f ms", ms) : "不可用"
+            }
+        }
+        self.metrics = m
     }
 }

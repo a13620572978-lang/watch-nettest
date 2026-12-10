@@ -1,161 +1,103 @@
 import SwiftUI
 
 struct DetailView: View {
-    let target: TestTarget
-    let result: TestResult?
-    @ObservedObject var runner: TestRunner
+    let result: TestResult
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Circle()
-                        .fill(colorFor(result?.color))
-                        .frame(width: 10, height: 10)
-                    Text(target.title)
-                        .font(.system(size: 14, weight: .bold))
+            VStack(alignment: .leading, spacing: 6) {
+                verdictBanner
+
+                section("请求") {
+                    row("原始 URL", result.request.display)
+                    row("最终 URL", result.finalRequest?.display ?? "不可用")
+                    if !result.redirects.isEmpty {
+                        row("重定向", result.redirects.joined(separator: "\n"))
+                    }
+                    row("时间", result.ts.formatted(date: .omitted, time: .standard))
+                    row("X-Request-ID", result.requestId)
                 }
 
-                Button {
-                    runner.runSingle(target)
-                } label: {
-                    Label("单独测试", systemImage: "arrow.clockwise")
-                        .font(.system(size: 11))
+                section("结果") {
+                    row("状态", result.headline)
+                    row("判定", result.verdictText)
+                    row("耗时", result.durationMs > 0 ? "\(result.durationMs) ms" : "不可用")
+                    row("Content-Type", result.contentType)
+                    row("Server", result.server)
+                    row("CF-Ray", result.cfRay)
+                    row("Via", result.via)
+                    if result.colo != "不可用" { row("colo", result.colo) }
                 }
-                .disabled(runner.isRunning)
 
-                if let r = result {
-                    section("请求") {
-                        row("开始时间", timeText(r.startedAt))
-                        row("最终域名", hostOf(r.urlString))
-                        row("状态码", r.statusCode.map { String($0) } ?? "N/A")
-                        row("HTTP 版本", r.httpVersion ?? "N/A")
-                        row("总耗时", msText(r.metrics.totalMs))
-                    }
+                section("网络") {
+                    row("isCellular", result.metrics.isCellular)
+                    row("isProxyConnection", result.metrics.isProxyConnection)
+                    row("协议", result.metrics.networkProtocolName)
+                    row("TLS 握手", result.metrics.tlsMs)
+                }
 
-                    section("耗时（毫秒）") {
-                        row("DNS", msText(r.metrics.dnsMs))
-                        row("TCP 连接", msText(r.metrics.tcpMs))
-                        row("TLS 握手", msText(r.metrics.tlsMs))
-                        row("首字节 TTFB", msText(r.metrics.ttfbMs))
-                    }
+                section("错误") {
+                    row("domain", result.errorDomain)
+                    row("code", result.errorCode)
+                    row("underlying", result.underlying)
+                    if !result.note.isEmpty { row("说明", result.note) }
+                }
 
-                    section("连接") {
-                        row("协议", r.metrics.protocolName ?? "N/A")
-                        row("经过代理", boolText(r.metrics.proxy))
-                        row("复用连接", boolText(r.metrics.reused))
-                        row("蜂窝网络", boolText(r.metrics.cellular))
-                        row("remoteAddress", r.metrics.remoteAddress ?? "N/A")
+                if !result.bodyPreview.isEmpty {
+                    section("正文（脱敏 ≤512B）") {
+                        Text(result.bodyPreview)
+                            .font(.system(size: 7.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-
-                    section("响应头") {
-                        row("Server", r.server ?? "N/A")
-                        row("CF-Ray", r.cfRay ?? "N/A")
-                        row("Content-Type", r.contentType ?? "N/A")
-                    }
-
-                    if target.kind == .trace {
-                        section("Cloudflare Trace") {
-                            row("colo", r.traceColo ?? "N/A")
-                            row("http", r.traceHTTP ?? "N/A")
-                            row("tls", r.traceTLS ?? "N/A")
-                            row("warp", r.traceWarp ?? "N/A")
-                        }
-                    }
-
-                    if r.errorDomain != nil || r.underlyingError != nil {
-                        section("错误") {
-                            row("NSError", "\(r.errorDomain ?? "N/A") / \(r.errorCode.map { String($0) } ?? "N/A")")
-                            if let u = r.underlyingError {
-                                row("Underlying", u)
-                            }
-                        }
-                    }
-
-                    if let body = r.bodyPrefix, !body.isEmpty {
-                        section("响应前 512 字节") {
-                            Text(body)
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if !r.notes.isEmpty {
-                        section("备注") {
-                            ForEach(r.notes, id: \.self) { n in
-                                Text(n)
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                } else {
-                    Text("尚未测试")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 4)
         }
-        .background(Color.black.ignoresSafeArea())
-        .navigationTitle(target.title)
+        .navigationTitle(result.label)
     }
 
-    // MARK: - Helpers
+    private var verdictBanner: some View {
+        Text(result.verdictText)
+            .font(.system(size: 13, weight: .bold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(color.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+            .foregroundStyle(color)
+    }
 
-    private func colorFor(_ c: ResultColor?) -> Color {
-        switch c {
-        case .green: return .green
-        case .yellow: return .yellow
-        case .red: return .red
-        default: return .gray
+    private var color: Color {
+        switch result.verdict {
+        case .pass: return .green
+        case .abnormal: return .yellow
+        case .fail: return .red
+        case .notRun: return .gray
         }
     }
 
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    @ViewBuilder
+    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(color.opacity(0.9))
             content()
         }
-        .padding(8)
+        .padding(7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.1)))
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func row(_ k: String, _ v: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Text(k)
-                .font(.system(size: 10))
+    private func row(_ key: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 4) {
+            Text(key)
+                .font(.system(size: 7.5))
                 .foregroundStyle(.secondary)
-                .frame(width: 82, alignment: .leading)
-            Text(v)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.white)
-                .lineLimit(3)
-            Spacer(minLength: 0)
+                .frame(width: 78, alignment: .leading)
+            Text(value)
+                .font(.system(size: 7.5))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private func msText(_ v: Double?) -> String {
-        guard let v else { return "N/A" }
-        return String(format: "%.1f", v)
-    }
-
-    private func boolText(_ v: Bool?) -> String {
-        guard let v else { return "N/A" }
-        return v ? "是" : "否"
-    }
-
-    private func timeText(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "MM-dd HH:mm:ss"
-        return f.string(from: d)
-    }
-
-    private func hostOf(_ url: String) -> String {
-        URL(string: url)?.host ?? url
     }
 }

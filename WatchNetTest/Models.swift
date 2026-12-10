@@ -1,153 +1,113 @@
 import Foundation
 
-// MARK: - Targets
-
-enum TargetKind: String, Codable {
-    case basic
-    case trace
-    case healthz
-    case ping
+enum Verdict: String, Codable {
+    case pass, abnormal, fail, notRun
 }
 
-struct TestTarget: Identifiable, Hashable {
-    let id: String
-    let title: String
-    let urlString: String
-    let kind: TargetKind
-    // 内容预期说明，用于判黄/绿
-    let expectation: String
+struct URLParts: Codable, Hashable {
+    var scheme = ""
+    var host = ""
+    var port = ""
+    var path = ""
 
-    var url: URL? { URL(string: urlString) }
+    static func of(_ url: URL?) -> URLParts {
+        guard let url = url else { return URLParts() }
+        var p = URLParts()
+        p.scheme = url.scheme ?? ""
+        p.host = url.host ?? ""
+        if let port = url.port { p.port = String(port) }
+        p.path = url.path.isEmpty ? "/" : url.path
+        return p
+    }
 
-    static let all: [TestTarget] = [
-        TestTarget(id: "apple",   title: "Apple",     urlString: "https://www.apple.com/",                    kind: .basic,   expectation: "any"),
-        TestTarget(id: "baidu",   title: "百度",      urlString: "https://www.baidu.com/",                    kind: .basic,   expectation: "any"),
-        TestTarget(id: "qq",      title: "QQ",        urlString: "https://www.qq.com/",                       kind: .basic,   expectation: "any"),
-        TestTarget(id: "cftrace", title: "CF Trace",  urlString: "https://www.cloudflare.com/cdn-cgi/trace",  kind: .trace,   expectation: "trace"),
-        TestTarget(id: "wqtrace", title: "wq Trace",  urlString: "https://wq.watchqq-nany.asia/cdn-cgi/trace", kind: .trace,   expectation: "trace"),
-        TestTarget(id: "healthz", title: "wq /healthz", urlString: "https://wq.watchqq-nany.asia/healthz",      kind: .healthz, expectation: "json:ok"),
-        TestTarget(id: "ping",    title: "wq /ping",  urlString: "https://wq.watchqq-nany.asia/ping",         kind: .ping,    expectation: "ping"),
-    ]
+    var display: String {
+        if scheme.isEmpty && host.isEmpty { return "不可用" }
+        var s = "\(scheme)://\(host)"
+        if !port.isEmpty { s += ":\(port)" }
+        s += path
+        return s
+    }
 }
 
-// MARK: - Result color
-
-enum ResultColor: String, Codable {
-    case green, yellow, red, gray
+struct NetMetrics: Codable {
+    var isCellular = "不可用"
+    var isProxyConnection = "不可用"
+    var networkProtocolName = "不可用"
+    var tlsMs = "不可用"
 }
-
-// MARK: - Metrics
-
-struct MetricsSnapshot: Codable {
-    var dnsMs: Double?
-    var tcpMs: Double?
-    var tlsMs: Double?
-    var ttfbMs: Double?
-    var totalMs: Double?
-    var protocolName: String?
-    var proxy: Bool?
-    var reused: Bool?
-    var cellular: Bool?
-    var remoteAddress: String?
-}
-
-// MARK: - Result
 
 struct TestResult: Codable, Identifiable {
-    var id: UUID = UUID()
-    let targetID: String
-    let targetTitle: String
-    let urlString: String
-    let startedAt: Date
-    var finishedAt: Date
+    var id = UUID()
+    var target = ""
+    var label = ""
+    var request = URLParts()
+    var finalRequest: URLParts?
+    var redirects: [String] = []
+    var ts = Date()
+    var durationMs = 0
+    var httpStatus: Int?
+    var verdict: Verdict = .notRun
+    var server = "不可用"
+    var cfRay = "不可用"
+    var via = "不可用"
+    var contentType = "不可用"
+    var errorDomain = "不可用"
+    var errorCode = "不可用"
+    var underlying = "不可用"
+    var metrics = NetMetrics()
+    var bodyPreview = ""
+    var colo = "不可用"
+    var note = ""
+    var requestId = ""
 
-    var statusCode: Int?
-    var httpVersion: String?
-    var metrics: MetricsSnapshot = MetricsSnapshot()
+    var statusText: String {
+        if let status = httpStatus { return "HTTP \(status)" }
+        if verdict == .fail { return "失败" }
+        return "未测试"
+    }
 
-    var server: String?
-    var cfRay: String?
-    var contentType: String?
-    var errorDomain: String?
-    var errorCode: Int?
-    var underlyingError: String?
-    var bodyPrefix: String?
+    /// e.g. "HTTP 400 · HTML"
+    var headline: String {
+        var parts: [String] = []
+        if let status = httpStatus { parts.append("HTTP \(status)") }
+        if (contentType).contains("json") { parts.append("JSON") }
+        else if (contentType).contains("html") { parts.append("HTML") }
+        else if !bodyPreview.isEmpty { parts.append("文本") }
+        return parts.isEmpty ? statusText : parts.joined(separator: " · ")
+    }
 
-    var traceColo: String?
-    var traceHTTP: String?
-    var traceTLS: String?
-    var traceWarp: String?
-
-    var color: ResultColor = .gray
-    var notes: [String] = []
-
-    var durationText: String {
-        String(format: "%.2fs", finishedAt.timeIntervalSince(startedAt))
+    var verdictText: String {
+        switch verdict {
+        case .pass: return "通过"
+        case .abnormal: return "收到 HTTP 响应但内容异常"
+        case .fail: return "连接失败"
+        case .notRun: return "未测试"
+        }
     }
 }
 
-// MARK: - Cloudflare trace parsing
-
-struct CloudflareTrace {
-    var colo: String?
-    var http: String?
-    var tls: String?
-    var warp: String?
-    var ip: String?      // 仅内存使用，不持久化
+struct Round: Codable, Identifiable {
+    var id = UUID()
+    var ts = Date()
+    var results: [TestResult] = []
+    var runMode = ""
 }
 
-func parseCloudflareTrace(_ text: String) -> CloudflareTrace {
-    var t = CloudflareTrace()
-    for line in text.split(separator: "\n") {
-        let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { continue }
-        let key = parts[0].trimmingCharacters(in: .whitespaces)
-        let val = parts[1].trimmingCharacters(in: .whitespaces)
-        switch key {
-        case "colo": t.colo = val
-        case "http": t.http = val
-        case "tls": t.tls = val
-        case "warp": t.warp = val
-        case "ip": t.ip = val
-        default: break
+enum Store {
+    static let roundsKey = "watchnet.rounds.v2"
+    static let maxRounds = 20
+
+    @MainActor
+    static func load() -> [Round] {
+        guard let data = UserDefaults.standard.data(forKey: roundsKey),
+              let decoded = try? JSONDecoder().decode([Round].self, from: data) else { return [] }
+        return decoded
+    }
+
+    @MainActor
+    static func save(_ rounds: [Round]) {
+        if let data = try? JSONEncoder().encode(rounds) {
+            UserDefaults.standard.set(data, forKey: roundsKey)
         }
-    }
-    return t
-}
-
-// MARK: - History storage
-
-final class HistoryStore {
-    static let shared = HistoryStore()
-    private let url: URL
-    private let queue = DispatchQueue(label: "watchnettest.history")
-    private let maxRounds = 100
-
-    private init() {
-        let fm = FileManager.default
-        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fm.temporaryDirectory
-        try? fm.createDirectory(at: base, withIntermediateDirectories: true)
-        url = base.appendingPathComponent("WatchNetTestHistory.json")
-    }
-
-    func load() -> [TestResult] {
-        queue.sync {
-            guard let data = try? Data(contentsOf: url) else { return [] }
-            return (try? JSONDecoder().decode([TestResult].self, from: data)) ?? []
-        }
-    }
-
-    func save(_ results: [TestResult]) {
-        queue.sync {
-            let trimmed = Array(results.suffix(maxRounds * TestTarget.all.count))
-            if let data = try? JSONEncoder().encode(trimmed) {
-                try? data.write(to: url, options: .atomic)
-            }
-        }
-    }
-
-    func clear() {
-        queue.sync { try? FileManager.default.removeItem(at: url) }
     }
 }

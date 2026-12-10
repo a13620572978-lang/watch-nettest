@@ -1,94 +1,66 @@
 # WatchNetTest
 
-独立 watchOS 网络诊断 App，用于排查 Apple Watch 蜂窝网络访问 Cloudflare Tunnel
-（`wq.watchqq-nany.asia`）的间歇性故障。**不依赖 iPhone、不修改现有 WatchQQ 项目。**
+独立的 watchOS 测试 App，用于复现 **WatchQQ 在 Apple Watch 独立蜂窝下偶发连接失败**。不依赖 iPhone、不使用 WebSocket、不做 DNS 预检、不改 ATS / 证书。
 
-## 约束
+## 测什么
 
-- Swift + SwiftUI，原生独立 watchOS App（`WKWatchOnly`）
-- 无 iPhone Companion、无第三方网络库、无 WebSocket
-- 不使用 getaddrinfo 前置检测、不使用自定义 DNS
-- 不修改 ATS、不忽略 TLS 证书
-- 测试凭证不硬编码（设置页输入，存 `UserDefaults("pingToken")`）
+每轮按顺序各发一次 GET（各自独立 ephemeral URLSession，15s 请求超时 / 25s 资源超时）：
 
-## 测试目标
+1. `https://wq.watchqq-nany.asia/cdn-cgi/trace`
+   - 预期 `HTTP 200` 且正文含 `colo=`
+   - 只保留 `colo` / `http` / `tls`，**`ip=` 行整行剔除**
+2. `https://wq.watchqq-nany.asia/healthz`
+   - 预期 `HTTP 200` 且正文为 `{"ok":true,"service":"watchqq"}`
 
-按顺序逐个请求（禁止并发）：
+每个请求带独立 `X-Request-ID: <UUID>`；**不带任何凭证**。
 
-1. `https://www.apple.com/`
-2. `https://www.baidu.com/`
-3. `https://www.qq.com/`
-4. `https://www.cloudflare.com/cdn-cgi/trace`
-5. `https://wq.watchqq-nany.asia/cdn-cgi/trace`
-6. `https://wq.watchqq-nany.asia/healthz`
-7. `https://wq.watchqq-nany.asia/ping`（附加本地配置的 `k` 凭证）
+## 判定
 
-每个目标使用独立 `URLSessionConfiguration.ephemeral`：
+- **通过**（绿）：HTTP 成功且内容符合预期
+- **收到 HTTP 响应但内容异常**（黄）：有状态码但内容不对
+- **连接失败**（红）：无 HTTP 响应（传输错误）
+- **未测试**（灰）
 
-```swift
-allowsCellularAccess = true
-allowsExpensiveNetworkAccess = true
-allowsConstrainedNetworkAccess = true
-timeoutIntervalForRequest = 15
-timeoutIntervalForResource = 25
-urlCache = nil
-requestCachePolicy = .reloadIgnoringLocalCacheData
-```
+卡片显示 `HTTP 400 · HTML` 这类摘要，详情页看完整字段。
 
-## 诊断字段
+## 记录（本地，最近 20 轮）
 
-`URLSessionTaskDelegate.didFinishCollecting` + `URLSessionTaskMetrics` 记录：
-开始时间、域名、状态码、DNS/TCP/TLS/TTFB/总耗时、HTTP 版本、是否代理、是否复用、
-蜂窝（API 不支持时 N/A）、remoteAddress（N/A）、Server、CF-Ray、Content-Type、
-NSError domain/code、UnderlyingError、响应前 512 字节（脱敏）。
-CF trace 解析 `colo/http/tls/warp`，不存完整 IP 与凭证。
+原始/最终 URL 的 scheme·host·port·path、重定向链、时间、耗时、状态码、Server、CF-Ray、Via、Content-Type、X-Request-ID、NSError domain/code/underlying、TaskMetrics（isCellular / isProxyConnection / networkProtocolName / TLS 握手），缺失显示「不可用」。正文脱敏后最多 512 字节。
 
 ## 构建
 
-### 本地（macOS）
+本机（Windows）无 Xcode，构建走 GitHub Actions（公开仓库免费 macOS runner）：
 
 ```bash
-brew install xcodegen
-bash build.sh
-# 产物：dist/WatchNetTest.zip（内含 WatchNetTest.app）
+git push   # .github/workflows/build-watch.yml 自动构建，产物 WatchNetTest.zip
 ```
 
-### GitHub Actions
+产物解压得到 `WatchNetTest.app`（unsigned）。
 
-push 到 `main` 触发 `.github/workflows/build-watch.yml`，产物为 Actions Artifact。
+## 真机签名安装（需要 Mac + Xcode）
 
-## 真机安装（watchOS 独立 App）
+1. Mac 上 `xcodegen generate`（或直接用仓库里的工程）打开 `WatchNetTest.xcodeproj`；
+2. Target `WatchNetTest` → Signing & Capabilities → 勾选 Team，Bundle Identifier 改成你自己的唯一值（如 `com.yourname.watchnettest`）；
+3. iPhone 配对目标手表、打开开发者模式；
+4. Xcode 选择手表作为运行目标，Run；首次安装后在手表「设置 → 隐私与安全性」允许开发者 App；
+5. 装好后按下面「真机测试」执行。
 
-watchOS 独立 App 无法像 iOS 那样侧载 unsigned ipa，必须：
+## 真机测试步骤
 
-1. 用 Xcode 打开 `WatchNetTest.xcodeproj`；
-2. 在 `Signing & Capabilities` 选自己的 Team；
-3. 手表与 Mac 无线配对（Xcode → Devices & Simulators → Pair）；
-4. Run 目标选 Apple Watch，直接安装。
+1. 电脑上先请求 `/healthz`（例如 `curl -H "X-Request-ID: pc-<时间>" https://wq.watchqq-nany.asia/healthz`），确认返回预期 JSON 且 NAS bridge 日志里能搜到同一请求 ID。
+2. 手表断开已知 Wi-Fi、让配对 iPhone 离线，确认手表控制中心蜂窝按钮为绿色（蜂窝在用），运行一轮。
+3. 手表连 Wi-Fi 再跑一轮作为对照。
+4. 若出现 400：记录实际路径、最终 URL、重定向、CF-Ray、页面标题，并检查 NAS 是否有同一 X-Request-ID。NAS 有记录 → 比较它实际返回的状态码；NAS 无记录 → 该次失败记为「尚未确认到达 bridge」，再查 Cloudflare 规则与 Tunnel 回源日志。
 
-免费 Apple ID 也可签名（7 天有效，重签即可）。
+## 实测结果表（待真机填写）
 
-## 服务端改动（NAS）
+| 时间 | 网络 | 端点 | HTTP/错误 | X-Request-ID | NAS 日志 | 判定 |
+|---|---|---|---|---|---|---|
+| — | 蜂窝 | trace | — | — | — | — |
+| — | 蜂窝 | healthz | — | — | — | — |
+| — | Wi-Fi | trace | — | — | — | — |
+| — | Wi-Fi | healthz | — | — | — | — |
 
-不重建 Tunnel，仍为 `wq.watchqq-nany.asia → http://127.0.0.1:3003`。
+## 服务端
 
-在 `/opt/watchqq-bridge/bridge.mjs` 增加：
-
-- `GET /healthz`，返回 `{"ok":true,"service":"watchqq"}`，`Cache-Control: no-store`；
-- 每个响应带 `X-Request-ID`，NAS 追加记录到
-  `/var/log/watchqq-bridge-requests.log`（时间、ID、path、status）。
-
-修改记录见 `server/CHANGES.md`。
-
-## 界面
-
-- watchOS 深色，每目标一张圆角卡片
-- 绿色=成功且内容符合预期；黄色=收到 HTTP 但内容异常；红色=网络/TLS 失败；灰色=未测
-- 点击卡片进详情页；支持全部/单独/连续（60s）/停止/历史/清除；保留最近 100 轮
-
-## 验收标准
-
-- 7 个目标逐条产生一条结果，字段齐全（缺失显示 N/A，不判失败）
-- 连续测试每轮 60s，仅前台运行
-- `/healthz` 200 且 JSON 校验通过
-- 服务端日志能按 `X-Request-ID` 与客户端结果对上
+`/healthz` 已在 NAS `watchqq-bridge` 上提供：无需鉴权、`Cache-Control: no-store`、返回固定 JSON，并把 `X-Request-ID` / 路径 / 状态 / 时间写入 bridge 日志（见 `server/CHANGES.md`）。当前部署状态：**已上线**（2026-12-10）。

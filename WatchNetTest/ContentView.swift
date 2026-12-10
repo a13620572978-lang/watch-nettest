@@ -1,140 +1,100 @@
 import SwiftUI
 
 struct ContentView: View {
-    @ObservedObject var runner: TestRunner
+    @StateObject private var runner = TestRunner()
+    @State private var showHistory = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button {
-                            runner.runAll()
+                    header
+                    ForEach(runner.latest) { result in
+                        NavigationLink {
+                            DetailView(result: result)
                         } label: {
-                            Label("全部", systemImage: "play.fill")
-                        }
-                        .disabled(runner.isRunning)
-
-                        Button {
-                            if runner.continuous {
-                                runner.stop()
-                            } else {
-                                runner.startContinuous()
-                            }
-                        } label: {
-                            Label(runner.continuous ? "停止" : "连续", systemImage: runner.continuous ? "stop.fill" : "repeat")
-                        }
-                        .disabled(runner.isRunning && !runner.continuous)
-                    }
-                    .buttonStyle(.bordered)
-                    .font(.system(size: 12))
-
-                    ForEach(TestTarget.all) { target in
-                        NavigationLink(value: target) {
-                            TargetCard(
-                                target: target,
-                                result: runner.latest[target.id],
-                                isRunning: runner.runningTargetID == target.id
-                            )
+                            ResultCard(result: result)
                         }
                         .buttonStyle(.plain)
                     }
-
-                    HStack(spacing: 8) {
-                        NavigationLink(value: "history") {
-                            Text("历史 \(runner.roundIndex)")
-                                .font(.system(size: 11))
+                    Button {
+                        Task { await runner.runAll() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if runner.running { ProgressView().controlSize(.mini) }
+                            Text(runner.running ? (runner.runningTarget.isEmpty ? "测试中…" : "测试 \(runner.runningTarget)…") : "运行测试")
+                                .font(.system(size: 14, weight: .semibold))
                         }
-                        NavigationLink(value: "settings") {
-                            Text("设置")
-                                .font(.system(size: 11))
-                        }
-                        Button("清除") { runner.clearHistory() }
-                            .font(.system(size: 11))
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.vertical, 4)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
+                    .disabled(runner.running)
 
-                    if runner.continuous {
-                        Text("连续测试中 · 每轮 60s")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
-                    }
+                    Button("历史记录（\(runner.rounds.count) 轮）") { showHistory = true }
+                        .font(.system(size: 11))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 4)
             }
-            .background(Color.black.ignoresSafeArea())
             .navigationTitle("WatchNetTest")
-            .navigationDestination(for: TestTarget.self) { target in
-                DetailView(target: target, result: runner.latest[target.id], runner: runner)
-            }
-            .navigationDestination(for: String.self) { value in
-                if value == "history" {
-                    HistoryView(runner: runner)
-                } else {
-                    SettingsView()
-                }
-            }
+            .sheet(isPresented: $showHistory) { HistoryView(rounds: runner.rounds) }
         }
-        .preferredColorScheme(.dark)
+    }
+
+    private var header: some View {
+        VStack(spacing: 2) {
+            Text("蜂窝网络诊断")
+                .font(.system(size: 15, weight: .bold))
+            Text("wq.watchqq-nany.asia · 顺序单发")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
     }
 }
 
-struct TargetCard: View {
-    let target: TestTarget
-    let result: TestResult?
-    let isRunning: Bool
-
-    private var color: Color {
-        if isRunning { return .cyan }
-        switch result?.color {
-        case .green: return .green
-        case .yellow: return .yellow
-        case .red: return .red
-        default: return .gray
-        }
-    }
+struct ResultCard: View {
+    let result: TestResult
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(alignment: .top, spacing: 8) {
             Circle()
                 .fill(color)
-                .frame(width: 9, height: 9)
-
+                .frame(width: 8, height: 8)
+                .padding(.top, 4)
             VStack(alignment: .leading, spacing: 2) {
-                Text(target.title)
+                Text(result.label)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                if isRunning {
-                    Text("测试中…")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.cyan)
-                } else if let r = result {
-                    Text("\(r.statusCode.map { String($0) } ?? "—") · \(r.durationText)")
-                        .font(.system(size: 10))
+                Text(result.verdictText)
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(color)
+                HStack(spacing: 3) {
+                    Text(result.headline)
+                        .font(.system(size: 8))
                         .foregroundStyle(.secondary)
-                } else {
-                    Text("未测试")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                    if result.durationMs > 0 {
+                        Text("\(result.durationMs)ms")
+                            .font(.system(size: 8))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-
-            Spacer(minLength: 4)
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.tertiary)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(white: 0.12))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(color.opacity(0.55), lineWidth: 1)
-        )
+        .padding(9)
+        .background(Color(red: 0.11, green: 0.11, blue: 0.13), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(color.opacity(0.35), lineWidth: 1))
+    }
+
+    private var color: Color {
+        switch result.verdict {
+        case .pass: return .green
+        case .abnormal: return .yellow
+        case .fail: return .red
+        case .notRun: return .gray
+        }
     }
 }
